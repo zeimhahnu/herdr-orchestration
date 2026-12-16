@@ -31,7 +31,7 @@ link() {
     fi
 }
 link "$root/skills/orchestrator" "$HOME/.pi/agent/skills/orchestrator"
-for script in lane check-slots half-compact; do
+for script in lane check-slots half-compact pr-watch; do
     link "$root/scripts/$script" "$HOME/.local/bin/$script"
 done
 # Outside auto-discovery: ordinary Pi sessions stay unchanged.

@@ -36,6 +36,16 @@ machine. The helper uses hc exec argv for Git operations, not shell strings.
 Remote extensions must be tracked clean sources. The first --ext should be the
 trusted remote guard rail. Capacity is a parent allocation, never a local guess.
 
+## Messages back from a remote machine
+
+A remote terminal may only message laptop terminals that started a terminal there;
+otherwise hc reports `may only reach the terminals here that started its own`.
+After the orchestrator restarts, start a tiny link terminal:
+`hc run --on M --bg --outlive-parent --name link-<t> -- cat`.
+Read `hc get <remote-t>` and use its `parent` field to give the remote
+orchestrator the laptop address as seen remotely, `<core-id>/<t>`. Put that
+address in the remote brief, not a bare `tN`.
+
 ## Reports and restarts
 
 Send one line per started/blocked/review/ready/done milestone, naming a remote

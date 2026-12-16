@@ -34,6 +34,16 @@ Repeated successful close is a no-op. A crash between rm and saving closed needs
 manual reconciliation (verify absence before marking closed); never recreate it.
 Worktrees are never deleted by close. Keep local commits until safely integrated.
 
+## Watch every PR you open
+
+Immediately after opening or pushing a PR, start
+`hc run --bg --name prw-<n> -- pr-watch <owner>/<repo> <n> <notify>`.
+Use `--gate <name>` for an approval-dependent check. If the line reports CI
+failure, dispatch a fix lane at once. A moved head needs a new watcher.
+CI is the reference environment: if local checks skip a CI step, such as browser
+scenarios, run it locally before pushing UI changes. Timing-based UI checks can
+flake under parallel load; compare against `main` run alone before blaming a change.
+
 ## Usage-limit resume
 
 Keep the same live terminal and pinned session/model. Record provider reset time.
