@@ -1,0 +1,103 @@
+[
+  {
+    "id": "indirect-pr-merge",
+    "kind": "command",
+    "pattern": "(?:\\b(?:xargs|parallel)\\b|(?<!\\S)-exec\\b)[^;\\n]*\\bgh\\s+(?:[^;\\n|&]*\\s)?pr\\s+merge\\b"
+  },
+  {
+    "id": "unsafe-pr-merge",
+    "kind": "command",
+    "pattern": "\\bgh\\s+(?:[^;\\n|&]*\\s)?pr\\s+merge\\b(?!(?:(?=[^;\\n|&]*(?<!\\S)--auto(?:=true)?(?=[ \\t]|$|[;\\n|&]))(?=[^;\\n|&]*(?<!\\S)--squash(?:=true)?(?=[ \\t]|$|[;\\n|&]))(?=[^;\\n|&]*(?<!\\S)--match-head-commit(?:=|[ \\t]+)(?:\"[0-9a-f]{40}\"|'[0-9a-f]{40}'|[0-9a-f]{40})(?=[ \\t]|$|[;\\n|&]))(?:[ \\t]+(?:--auto(?:=true)?|--squash(?:=true)?|--match-head-commit(?:=|[ \\t]+)(?:\"[0-9a-f]{40}\"|'[0-9a-f]{40}'|[0-9a-f]{40})|(?:-R|--repo)(?:=|[ \\t]+)[A-Za-z0-9_./-]+))*[ \\t]+[0-9]+(?:[ \\t]+(?:--auto(?:=true)?|--squash(?:=true)?|--match-head-commit(?:=|[ \\t]+)(?:\"[0-9a-f]{40}\"|'[0-9a-f]{40}'|[0-9a-f]{40})|(?:-R|--repo)(?:=|[ \\t]+)[A-Za-z0-9_./-]+))*[ \\t]*(?=$|[;\\n|&])|(?=[^;\\n|&]*(?<!\\S)--disable-auto(?=[ \\t]|$|[;\\n|&]))(?:[ \\t]+(?:--disable-auto|(?:-R|--repo)(?:=|[ \\t]+)[A-Za-z0-9_./-]+))*[ \\t]+[0-9]+(?:[ \\t]+(?:--disable-auto|(?:-R|--repo)(?:=|[ \\t]+)[A-Za-z0-9_./-]+))*[ \\t]*(?=$|[;\\n|&])))"
+  },
+  {
+    "id": "merge-alias",
+    "kind": "command",
+    "pattern": "\\balias\\s+import\\b|\\balias\\s+(?:set\\s+)?[^;\\n]*\\b(?:pr\\s+merge|mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest)\\b"
+  },
+  {
+    "id": "merge-api-write",
+    "kind": "command",
+    "pattern": "/?pulls/[^\\s/\"']+/merge\\b[\\s\\S]*(?:(?:-X|--method|--request)[ \\t=]*[\"']?(?!GET\\b)\\w+|--input\\b|--(?:data(?:-raw|-binary)?|json|field|raw-field)\\b|-d\\s*@?|-[fF]\\s*)|(?:-X|--method|--request)[ \\t=]*[\"']?(?!GET\\b)\\w+[\\s\\S]*/?pulls/[^\\s/\"']+/merge\\b|(?:--input\\b|--(?:data(?:-raw|-binary)?|json|field|raw-field)\\b|-d\\s*@?|-[fF]\\s*)[\\s\\S]*/?pulls/[^\\s/\"']+/merge\\b|(?:(?<!\\S)-T[ \\t]*|(?<!\\S)--upload-file(?:=|[ \\t]+))[\\s\\S]*/?pulls/[^\\s/\"']+/merge\\b|/?pulls/[^\\s/\"']+/merge\\b[\\s\\S]*(?:(?<!\\S)-T[ \\t]*|(?<!\\S)--upload-file(?:=|[ \\t]+))|\\bhttps?\\b[^;\\n|&]*\\s(?:PUT|POST|PATCH)\\s[^;\\n]*/?pulls/[^\\s/\"']+/merge\\b"
+  },
+  {
+    "id": "merge-graphql",
+    "kind": "command",
+    "pattern": "^(?=[\\s\\S]*\\b(?:graphql|mutation)\\b)[\\s\\S]*\\b(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest)\\b"
+  },
+  {
+    "id": "github-context",
+    "kind": "context",
+    "pattern": "\\b(?:gh|curl|wget|http|api|graphql)\\b|github\\.com"
+  },
+  {
+    "id": "approval-line",
+    "kind": "command",
+    "pattern": "^(?=[\\s\\S]*(?:\\b(?:gh|curl|wget|http|api|graphql)\\b|github\\.com))[\\s\\S]*(?<!Needs: )(?<!Needs: `)(?<!Needs: \\\\`)/approve\\b"
+  },
+  {
+    "id": "github-review",
+    "kind": "command",
+    "pattern": "\\bgh\\s+(?:[^;\\n]*\\s)?pr\\s+review\\b|\\balias\\s+set\\b[\\s\\S]*\\breview\\b|addPullRequestReview|submitPullRequestReview|PullRequestReviewEvent|\\bevent[\"'\\s:=\\\\]+APPROVE\\b"
+  },
+  {
+    "id": "review-api-write",
+    "kind": "command",
+    "pattern": "/pulls/[^\\s/]+/reviews\\b[\\s\\S]*(?:(?:-X|--method|--request)[ \\t=]*[\"']?(?!GET\\b)\\w+|--input\\b|--(?:data|json|field|raw-field)\\b|-d\\s*@?|-[fF]\\s*)|(?:-X|--method|--request)[ \\t=]*[\"']?(?!GET\\b)\\w+[\\s\\S]*/pulls/[^\\s/]+/reviews\\b"
+  },
+  {
+    "id": "opaque-graphql",
+    "kind": "command",
+    "pattern": "\\bgraphql\\b[\\s\\S]*(?:=[ \\t]*[\"']?@|--input\\b|--(?:data(?:-binary)?|json)(?:=|\\s+)@|-d\\s*@)"
+  },
+  {
+    "id": "comment-change",
+    "kind": "command",
+    "pattern": "\\b(?:gh|curl|api)\\b[\\s\\S]*(?:issues/comments/[^\\s\"']+[\\s\\S]*(?:PATCH|PUT|DELETE)|(?:PATCH|PUT|DELETE)[\\s\\S]*issues/comments/|\\bcomment\\b[^;\\n]*--(?:edit-last|delete-last)\\b|(?:update|delete)IssueComment\\b)"
+  },
+  {
+    "id": "opaque-write",
+    "kind": "command",
+    "pattern": "^(?=[\\s\\S]*\\b(?:gh|curl|api)\\b)(?=[\\s\\S]*(?:^|\\s)(?:-X|--method|--request)[ \\t=]*[\"']?(?:PATCH|PUT|DELETE)\\b)[\\s\\S]*\\$|^(?=[\\s\\S]*\\b(?:gh|curl|api)\\b)[\\s\\S]*base64\\s+(?:-d|--decode)\\b"
+  },
+  {
+    "id": "opaque-body",
+    "kind": "command",
+    "pattern": "\\b(?:gh|curl|wget|http|api)\\b[\\s\\S]*(?:--body(?:=|[ \\t]+)|--data(?:-raw|-binary)?(?:=|[ \\t]+)|-b[ \\t]+|-d[ \\t]+|-[fF][ \\t]+[\"']?body=)[\"']?\\$"
+  },
+  {
+    "id": "bare-body-line",
+    "kind": "content",
+    "pattern": "(^|\\n)[ \\t]*/approve\\b"
+  },
+  {
+    "id": "body-file",
+    "kind": "file",
+    "pattern": "(?:--body-file(?:=|[ \\t]+)|--input(?:=|[ \\t]+)|--(?:data(?:-raw|-binary)?|json)(?:=|[ \\t]+)@|-d[ \\t]*@)(?:\"([^\"]+)\"|'([^']+)'|([^\\s\"'|;]+))"
+  },
+  {
+    "id": "short-body-file",
+    "kind": "file",
+    "when": "\\bgh\\s+(?:[^;\\n]*\\s)?(?:pr|issue)\\s+(?:comment|create|edit)\\b",
+    "pattern": "(?<![\\w-])-F(?:=|[ \\t]*)(?:\"([^\"]+)\"|'([^']+)'|([^\\s\"'|;]+))"
+  },
+  {
+    "id": "body-field-file",
+    "kind": "file",
+    "pattern": "(?:-[fF](?:=|[ \\t]*)|--(?:raw-)?field(?:=|[ \\t]+))(?:\"body=@([^\"]+)\"|'body=@([^']+)'|body=@(?:\"([^\"]+)\"|'([^']+)'|([^\\s\"'|;]+)))"
+  },
+  {
+    "id": "protected-push",
+    "kind": "command",
+    "pattern": "\\bgit\\b[^;\\n]*\\bpush\\b[^;\\n]*(?:\\bmain\\b|\\bmaster\\b|--all\\b|--mirror\\b)"
+  },
+  {
+    "id": "hidden-wrapper",
+    "kind": "command",
+    "pattern": "\\b(?:python[0-9.]*|node|ruby|perl|sh|bash|env|command|eval|xargs|parallel)\\b[\\s\\S]*[\"']gh[\"'][\\s,]+[\"'](?:pr|api)[\"']|\\bgh\\s+alias\\s+(?:set|import)\\b"
+  },
+  {
+    "id": "opaque-or-forced-push",
+    "kind": "command",
+    "pattern": "\\bgit\\b[^;\\n]*\\bpush\\b(?:(?![^;\\n]*\\bagent/[a-z0-9_/-]+(?=[\\s'\";]|$))|[^;\\n]*(?:--force\\b|--force-with-lease\\b|--no-verify\\b|[^;\\n]*\\s\\+\\S))"
+  }
+]

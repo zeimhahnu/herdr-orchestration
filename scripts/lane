@@ -1,0 +1,263 @@
+#!/usr/bin/env python3
+"""hc-only Pi lanes. Prompts are files; subprocesses are argv, never shell."""
+import argparse
+import fcntl
+import json
+import math
+import re
+import subprocess
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+NAME = r"[a-z0-9][a-z0-9_-]*-(coder|review)"
+
+
+def command(*argv):
+    result = subprocess.run(argv, text=True, capture_output=True, timeout=125)
+    if result.returncode:
+        raise RuntimeError(f"{argv!r}: {result.stderr.strip()}")
+    return result.stdout.strip()
+
+
+def hc(*argv):
+    return json.loads(command("hc", "--json", *argv))
+
+
+def execute(on, *argv):
+    return command("hc", "exec", "--on", on, "--", *argv) if on else command(*argv)
+
+
+def save(path, data):
+    temp = path.with_suffix(".new")
+    temp.write_text(json.dumps(data, indent=2) + "\n")
+    temp.replace(path)
+
+
+def checkpoint(args, data, status):
+    data["status"] = status
+    save(args.state / f"{args.name}.json", data)
+
+
+def prompt_text(path):
+    text = path.read_text()
+    if not text.strip() or text.lstrip().startswith(("!", "/")):
+        raise ValueError("prompt must be ordinary text, not a Pi command")
+    return text
+
+
+def wait_terminal(terminal, seconds=60, *options):
+    deadline = time.monotonic() + seconds
+    while True:
+        remaining = math.ceil(deadline - time.monotonic())
+        if remaining <= 0:
+            raise RuntimeError("wait timeout; inspect before retrying")
+        result = hc("wait", terminal, *options, "--timeout", str(remaining))
+        if result.get("terminal") != terminal:
+            raise RuntimeError("wait target changed")
+        if result.get("reason") != "message":
+            return result
+
+
+def identity(args, data):
+    info = hc("get", data["terminal"])
+    if (info.get("address") != data["terminal"] or info.get("name") != args.name
+            or info.get("cwd") != data["worktree"] or info.get("argv") != data["argv"]
+            or info.get("die_with_parent")
+            or any(info.get("labels", {}).get(k) != v for k, v in data["labels"].items())):
+        raise RuntimeError("terminal identity changed; never control a replacement")
+    return info
+
+
+def settled(info, data):
+    status = info.get("status") or {}
+    if (info.get("state") != "live" or status.get("app") != "pi"
+            or status.get("state") not in ("idle", "done")
+            or (info.get("foreground") or {}).get("cwd") != data["worktree"]):
+        raise RuntimeError("agent not settled or foreground cwd changed")
+
+
+def verify_extensions(on, extensions):
+    # A clean trusted primary checkout is required, including ignored extras.
+    for ext in extensions:
+        directory = str(Path(ext).parent)
+        execute(on, "test", "-f", ext)
+        execute(on, "git", "-C", directory, "diff", "--quiet", "HEAD", "--", ".")
+        if execute(on, "git", "-C", directory, "ls-files", "--others", "--", "."):
+            raise RuntimeError("untracked extension sources; inspect")
+        if not execute(on, "git", "-C", directory, "ls-files", "--error-unmatch", Path(ext).name):
+            raise RuntimeError("extension must be tracked")
+
+
+def submit(args, data, text):
+    if data["status"] not in ("started", "prompted"):
+        raise RuntimeError("ambiguous prior send; reconcile, never replay")
+    info = identity(args, data)
+    settled(info, data)
+    if data["role"] == "coder":
+        for path in args.state.glob("*.json"):
+            sibling = json.loads(path.read_text())
+            if (path.stem != args.name and sibling.get("worktree") == data["worktree"]
+                    and sibling.get("on") == data["on"] and sibling.get("status") != "closed"):
+                raise RuntimeError("reviewer still owns this worktree; close it before coder send")
+    checkpoint(args, data, "prompt-stalled")  # Persist before the side effect.
+    guard = ("--if", "idle") if info["status"]["state"] == "idle" else ()
+    reply = hc("send", *guard, "--", data["terminal"], text)
+    if reply.get("started") is not True:
+        raise RuntimeError("send ambiguous: working not observed; inspect")
+    checkpoint(args, data, "prompted")
+
+
+def start(args):
+    text = prompt_text(args.prompt)
+    path = args.state / f"{args.name}.json"
+    if path.exists():
+        raise RuntimeError("lane already recorded; inspect, never duplicate")
+    if not re.fullmatch(r"agent/[a-z0-9][a-z0-9_/-]*", args.branch):
+        raise ValueError("branch must be agent/<name>")
+    execute(args.on, "git", "check-ref-format", "--branch", args.branch)
+    if not Path(args.worktree).is_absolute() or not Path(args.checkout).is_absolute():
+        raise ValueError("checkout and worktree must be absolute paths on the target machine")
+    if args.on and not args.ext:
+        raise ValueError("remote lanes require --ext /absolute/kit/extensions/guard-rails.ts")
+    extensions = [str(ROOT / "extensions/guard-rails.ts")] if not args.on else []
+    extensions += args.ext
+    if any(not Path(p).is_absolute() for p in extensions):
+        raise ValueError("extension paths must be absolute")
+    if not any(Path(p).name == "guard-rails.ts" for p in extensions):
+        raise ValueError("guard-rails.ts is required")
+    verify_extensions(args.on, extensions)
+    role = args.name.rsplit("-", 1)[1]
+    if args.existing and role != "review":
+        raise ValueError("--existing is for a read-only reviewer only")
+    # Existing writers sharing this worktree are never started by this helper.
+    for other in args.state.glob("*.json"):
+        sibling = json.loads(other.read_text())
+        if sibling.get("worktree") == args.worktree and sibling.get("on") == args.on and sibling.get("status") != "closed":
+            if not args.existing or sibling.get("role") != "coder":
+                raise RuntimeError("worktree already in use")
+            settled(identity(argparse.Namespace(name=other.stem), sibling), sibling)
+    session = str(Path(args.worktree).parent / ".lane-sessions" / args.state.name / f"{args.name}.jsonl")
+    data = dict(worktree=args.worktree, branch=args.branch, base=args.base, model=args.model,
+                role=role, on=args.on, session=session, terminal=None,
+                labels={"lane.run": args.state.name, "lane.role": role})
+    checkpoint(args, data, "preparing")
+    if args.existing:
+        actual = execute(args.on, "git", "-C", args.worktree, "branch", "--show-current")
+        if actual != args.branch:
+            raise RuntimeError("existing worktree branch mismatch")
+        top = execute(args.on, "git", "-C", args.worktree, "rev-parse", "--show-toplevel")
+        if top != args.worktree:
+            raise RuntimeError("existing path is not the worktree root")
+        if execute(args.on, "git", "-C", args.worktree, "status", "--porcelain"):
+            raise RuntimeError("existing worktree is dirty")
+    else:
+        execute(args.on, "git", "-C", args.checkout, "worktree", "add", "-b", args.branch, args.worktree, args.base)
+    execute(args.on, "mkdir", "-p", str(Path(session).parent))
+    # Do not silently attach an old session from a different state directory.
+    execute(args.on, "test", "!", "-e", session)
+    argv = ["pi", "--model", args.model, "--session-dir", str(Path(session).parent), "--session", session]
+    for ext in extensions:
+        argv += ["-e", ext]
+    data["argv"] = argv
+    checkpoint(args, data, "starting")
+    placement = ["--on", args.on] if args.on else []
+    reply = hc("run", "--bg", "--outlive-parent", "--name", args.name, "--cwd", args.worktree,
+               *placement, *(v for k, value in data["labels"].items() for v in ("--label", f"{k}={value}")), "--", *argv)
+    address = reply.get("address", "")
+    expected = (re.escape(args.on) + "/" if args.on else "") + r"t[0-9a-z]+"
+    if not re.fullmatch(expected, address):
+        raise RuntimeError("unexpected terminal address; reconcile starting state")
+    data["terminal"] = address
+    checkpoint(args, data, "starting")
+    result = wait_terminal(address)
+    if result.get("reason") != "status" or result.get("status") not in ("idle", "done"):
+        raise RuntimeError(f"Pi not ready: {result}")
+    settled(identity(args, data), data)
+    hc("keep", "--off", address)
+    checkpoint(args, data, "started")
+    submit(args, data, text)
+
+
+def load(args):
+    return json.loads((args.state / f"{args.name}.json").read_text())
+
+
+def send(args):
+    text = prompt_text(args.prompt)
+    submit(args, load(args), text)
+
+
+def wait(args):
+    data = load(args)
+    identity(args, data)
+    result = wait_terminal(data["terminal"], getattr(args, "timeout", 3600))
+    if result.get("reason") != "status" or result.get("status") not in ("idle", "done"):
+        raise RuntimeError(f"lane not settled: {result}")
+    settled(identity(args, data), data)
+    print(json.dumps(result))
+
+
+def close(args):
+    path = args.state / f"{args.name}.json"
+    if not path.exists():
+        return
+    data = load(args)
+    if data["status"] == "closed":
+        return
+    info = identity(args, data)
+    checkpoint(args, data, "closing")
+    if info["state"] == "live":
+        # Explicit close is destructive even for a stuck/not-settled agent.
+        # Only the exact recorded terminal is killed; worktrees are retained.
+        hc("kill", data["terminal"])
+        if identity(args, data)["state"] != "finished":
+            result = wait_terminal(data["terminal"], 30)
+            if result.get("reason") != "exit":
+                raise RuntimeError("kill exit unconfirmed; inspect")
+    if identity(args, data)["state"] != "finished":
+        raise RuntimeError("terminal still live; refusing rm")
+    hc("rm", data["terminal"])
+    checkpoint(args, data, "closed")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--state", type=Path, default=Path(".lanes"))
+    sub = parser.add_subparsers(dest="action", required=True)
+    begin = sub.add_parser("start")
+    begin.add_argument("name")
+    for key in ("worktree", "branch", "base", "model"):
+        begin.add_argument("--" + key, required=True)
+    begin.add_argument("--prompt", type=Path, required=True)
+    begin.add_argument("--checkout", default=str(Path.cwd()))
+    begin.add_argument("--existing", action="store_true")
+    begin.add_argument("--on")
+    begin.add_argument("--ext", action="append", default=[])
+    follow = sub.add_parser("send")
+    follow.add_argument("name")
+    follow.add_argument("prompt", type=Path)
+    waiter = sub.add_parser("wait")
+    waiter.add_argument("name")
+    waiter.add_argument("--timeout", type=int, default=3600, help="seconds (default 3600)")
+    sub.add_parser("close").add_argument("name")
+    sub.add_parser("ls")
+    args = parser.parse_args()
+    if hasattr(args, "name") and (len(args.name) > 32 or not re.fullmatch(NAME, args.name)):
+        parser.error("name must be 1–32 lowercase letters/digits/_/- and end in -coder or -review")
+    args.state = args.state.resolve()
+    args.state.mkdir(parents=True, exist_ok=True)
+    with (args.state / ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if args.action == "ls":
+            for path in sorted(args.state.glob("*.json")):
+                print(json.dumps({"name": path.stem, **json.loads(path.read_text())}))
+        else:
+            globals()[args.action](args)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (RuntimeError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
+        raise SystemExit(str(error))

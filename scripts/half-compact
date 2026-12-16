@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""Set reserveTokens to half the listed context window for selected models."""
+import argparse
+from decimal import Decimal
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+
+
+def overrides(output, selectors):
+    found = {}
+    for line in output.splitlines():
+        fields = line.split()
+        if len(fields) < 3:
+            continue
+        provider, model, context = fields[:3]
+        key = provider + "/" + model
+        if provider not in selectors and key not in selectors:
+            continue
+        match = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)([KkMm]?)", context)
+        if not match:
+            raise ValueError(f"invalid context window for {key}: {context}")
+        multiplier = {"": 1, "k": 1000, "m": 1000000}[match[2].lower()]
+        window = int(Decimal(match[1]) * multiplier)
+        if window < 2:
+            raise ValueError(f"invalid context window for {key}")
+        found[key] = {"reserveTokens": window // 2}
+    for selector in selectors:
+        if not any(key == selector or key.startswith(selector + "/") for key in found):
+            raise ValueError(f"no listed models matched {selector}")
+    return found
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("selectors", nargs="+", help="exact provider names or provider/model IDs")
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--settings", type=Path, default=Path(os.environ.get("PI_CODING_AGENT_DIR", str(Path.home() / ".pi/agent"))) / "settings.json")
+    args = parser.parse_args()
+    output = subprocess.run(["pi", "--list-models"], text=True, capture_output=True, check=True).stdout
+    updates = overrides(output, args.selectors)
+    data = json.loads(args.settings.read_text()) if args.settings.exists() else {}
+    compaction = data.setdefault("compaction", {})
+    compaction["enabled"] = True
+    models = compaction.setdefault("modelOverrides", {})
+    for key, update in updates.items():
+        models.setdefault(key, {}).update(update)
+    rendered = json.dumps(data, indent=2) + "\n"
+    if args.dry_run:
+        print(json.dumps(compaction, indent=2))
+    else:
+        args.settings.parent.mkdir(parents=True, exist_ok=True)
+        temporary = args.settings.with_suffix(".new")
+        temporary.write_text(rendered)
+        temporary.replace(args.settings)
+        print(f"Updated {len(updates)} models in {args.settings}")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        raise SystemExit(str(error))

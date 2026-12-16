@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""Offline hc fake with persistent terminal identity and command trace."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+path = Path(os.environ["FAKE_HC_STATE"])
+data = json.loads(path.read_text())
+args = sys.argv[1:]
+if args[:1] == ["--json"]:
+    args = args[1:]
+action, *args = args
+data.setdefault("calls", []).append([action, *args])
+answer = {}
+if action == "exec":
+    position = args.index("--")
+    proc = subprocess.run(args[position + 1:], text=True, capture_output=True)
+    path.write_text(json.dumps(data))
+    print(proc.stdout, end="")
+    print(proc.stderr, file=sys.stderr, end="")
+    sys.exit(proc.returncode)
+elif action == "run":
+    on = args[args.index("--on") + 1] + "/" if "--on" in args else ""
+    labels = dict(args[i+1].split("=", 1) for i, arg in enumerate(args) if arg == "--label")
+    cwd = args[args.index("--cwd") + 1]
+    terminal = dict(address=on+"t1", name=args[args.index("--name")+1],
+                    cwd=cwd, argv=args[args.index("--")+1:], labels=labels,
+                    state="live", status={"app": "pi", "state": "idle"}, foreground={"cwd": cwd})
+    data["terminal"] = terminal
+    answer = terminal
+elif action == "get":
+    answer = data["terminal"]
+elif action == "wait":
+    if data.get("messages", 0):
+        data["messages"] -= 1
+        answer = {"reason": "message", "terminal": args[0]}
+    elif data.get("wait_reason"):
+        answer = {"reason": data["wait_reason"], "terminal": args[0]}
+    else:
+        data["terminal"]["status"]["state"] = "idle"
+        answer = {"reason": "status", "status": "idle", "terminal": args[0]}
+elif action == "send":
+    answer = {"started": not data.get("stalled", False)}
+    if answer["started"]:
+        data["terminal"]["status"]["state"] = "working"
+elif action == "kill":
+    data["terminal"]["state"] = "finished"
+elif action in ("rm", "keep"):
+    pass
+else:
+    raise SystemExit("unsupported fake action: " + action)
+path.write_text(json.dumps(data))
+print(json.dumps(answer))

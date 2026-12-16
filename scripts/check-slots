@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+"""Limit heavy checks per user and machine using flock; no polling."""
+import fcntl
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+
+def main():
+    if len(sys.argv) < 3 or sys.argv[1] != "--":
+        raise SystemExit("usage: check-slots -- COMMAND [ARG...]")
+    try:
+        slots = int(os.environ.get("CHECK_SLOTS", "2"))
+    except ValueError:
+        raise SystemExit("CHECK_SLOTS must be a positive integer")
+    if not 1 <= slots <= 256:
+        raise SystemExit("CHECK_SLOTS must be 1..256")
+    root = Path(os.environ.get("CHECK_SLOTS_DIR", str(Path.home() / ".cache/check-slots")))
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    # A blocking fallback avoids timer polling. The allocator prevents starvation.
+    with (root / "allocator").open("a") as allocator:
+        fcntl.flock(allocator, fcntl.LOCK_EX)
+        chosen = None
+        for index in range(slots):
+            handle = (root / f"slot-{index}").open("a")
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                chosen = handle
+                break
+            except BlockingIOError:
+                handle.close()
+        if chosen is None:
+            chosen = (root / "slot-0").open("a")
+            fcntl.flock(chosen, fcntl.LOCK_EX)
+    with chosen:
+        argv = sys.argv[2:]
+        if shutil.which("ionice"):
+            argv = ["ionice", "-c", "3", *argv]
+        if shutil.which("nice"):
+            argv = ["nice", "-n", "10", *argv]
+        # Keep the lock in the child too if this waiting wrapper is terminated.
+        return subprocess.run(argv, pass_fds=(chosen.fileno(),)).returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())
