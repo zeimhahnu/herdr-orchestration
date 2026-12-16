@@ -42,7 +42,7 @@ A remote terminal may only message laptop terminals that started a terminal ther
 otherwise hc reports `may only reach the terminals here that started its own`.
 After the orchestrator restarts, start a tiny link terminal:
 `hc run --on M --bg --outlive-parent --name link-<t> -- cat`.
-Read `hc get <remote-t>` and use its `parent` field to give the remote
+Run `hc exec --on M -- hc get <remote-t>` (on the remote side) and use its `parent` field to give the remote
 orchestrator the laptop address as seen remotely, `<core-id>/<t>`. Put that
 address in the remote brief, not a bare `tN`.
 
