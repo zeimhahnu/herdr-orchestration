@@ -16,6 +16,9 @@ If either family is unavailable, stop rather than silently substituting.
 
 ## Half-context compaction
 
+Use `half-compact` at 50% of the window to reduce context rot. Raise a model's
+window using a `models.json` `modelOverrides` entry only to a provider-documented limit.
+
 ```sh
 half-compact --dry-run openai anthropic
 half-compact openai anthropic

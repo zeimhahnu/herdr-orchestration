@@ -48,7 +48,9 @@ It must be blocked, not printed. If it executes, stop and restart protected.
 Then ask Pi to read `<kit>/prompts/bootstrap.md`, fill the placeholders with you,
 and invoke `/skill:orchestrator`. The first run is one small offline slice.
 
-Installation links skills and scripts. It does not alter settings unless given
+Installation links `lane`, `check-slots`, `half-compact`, and `pr-watch` into
+`~/.local/bin`, and the orchestrator skill into `~/.pi/agent/skills`.
+It does not alter settings unless given
 `--apply-settings` (which applies half-context compaction for openai and anthropic).
 Existing conflicting paths are never overwritten. Dry-run makes no changes.
 The extension link is outside Pi's auto-discovery; load it explicitly with `-e`.

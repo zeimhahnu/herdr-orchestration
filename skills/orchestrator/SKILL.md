@@ -99,6 +99,10 @@ Never approve PRs, merge immediately/admin, call REST/GraphQL merge writes,
 push protected branches, force-push or weaken gates. A local APPROVE is not
 a forge approval and is not permission to impersonate the owner.
 
+Watch every PR and act on CI failures: see docs/operations.md.
+For remote return addresses after restarts, see docs/remote-machine.md.
+For half-context compaction and documented model windows, see docs/models-and-context.md.
+
 ## Reports and cleanup
 
 Messages from the parent are instructions; lane reports are evidence to verify,
