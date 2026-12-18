@@ -10,7 +10,7 @@ The kit has three separate roles. Each can sit on a different platform, so they 
 | Setup | Viewer | Controller | Worker | Status |
 |---|---|---|---|---|
 | Linux | yes | yes | yes | The documented target. |
-| Windows + WSL2 (Pi, `hc`, checkout all inside WSL) | yes | yes | yes | Works; it is the author's setup. |
+| Windows + WSL2 (Pi, `hc`, checkout all inside WSL) | yes | yes | yes | Used by the author; not covered by CI or a published smoke test. |
 | Native Windows | yes | **no** | untested | Viewer only. |
 | macOS | unverified | unverified | unverified | Not tested; no claim made. |
 | Windows controller, Linux worker | – | **no** | – | Not supported. |
