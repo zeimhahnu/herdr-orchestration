@@ -1,27 +1,36 @@
 #!/usr/bin/env python3
 """hc-only Pi lanes. Prompts are files; subprocesses are argv, never shell."""
 import argparse
-import fcntl
 import json
+import os
 import math
 import re
 import subprocess
 import time
 from pathlib import Path
 
+try:
+    import fcntl
+except ImportError:  # native Windows
+    fcntl = None
+
 ROOT = Path(__file__).resolve().parents[1]
 NAME = r"[a-z0-9][a-z0-9_-]*-(coder|review)"
 
 
-def command(*argv):
-    result = subprocess.run(argv, text=True, capture_output=True, timeout=125)
+SHORT_TIMEOUT = 125  # non-wait commands
+WAIT_GRACE = 15  # extra seconds so hc's own --timeout fires before ours
+
+
+def command(*argv, timeout=SHORT_TIMEOUT):
+    result = subprocess.run(argv, text=True, capture_output=True, timeout=timeout)
     if result.returncode:
         raise RuntimeError(f"{argv!r}: {result.stderr.strip()}")
     return result.stdout.strip()
 
 
-def hc(*argv):
-    return json.loads(command("hc", "--json", *argv))
+def hc(*argv, timeout=SHORT_TIMEOUT):
+    return json.loads(command("hc", "--json", *argv, timeout=timeout))
 
 
 def execute(on, *argv):
@@ -52,7 +61,9 @@ def wait_terminal(terminal, seconds=60, *options):
         remaining = math.ceil(deadline - time.monotonic())
         if remaining <= 0:
             raise RuntimeError("wait timeout; inspect before retrying")
-        result = hc("wait", terminal, *options, "--timeout", str(remaining))
+        # One deadline: the subprocess may run as long as the remaining wait plus grace.
+        result = hc("wait", terminal, *options, "--timeout", str(remaining),
+                    timeout=remaining + WAIT_GRACE)
         if result.get("terminal") != terminal:
             raise RuntimeError("wait target changed")
         if result.get("reason") != "message":
@@ -243,6 +254,9 @@ def main():
     sub.add_parser("close").add_argument("name")
     sub.add_parser("ls")
     args = parser.parse_args()
+    if fcntl is None or os.name == "nt":
+        raise SystemExit("lane needs POSIX fcntl/flock: run it inside Linux or WSL2 "
+                         "(native Windows is a viewer only; see docs/platforms.md)")
     if hasattr(args, "name") and (len(args.name) > 32 or not re.fullmatch(NAME, args.name)):
         parser.error("name must be 1–32 lowercase letters/digits/_/- and end in -coder or -review")
     args.state = args.state.resolve()

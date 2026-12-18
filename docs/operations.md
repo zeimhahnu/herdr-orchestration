@@ -37,7 +37,13 @@ Worktrees are never deleted by close. Keep local commits until safely integrated
 ## Watch every PR you open
 
 Immediately after opening or pushing a PR, start
-`hc run --bg --name prw-<n> -- pr-watch <owner>/<repo> <n> <notify>`.
+`hc run --bg --name prw-<n> -- pr-watch <owner>/<repo> <n> <notify> [--check NAME]`.
+The expected check defaults to `ci`; pass `--check` when the repo's job has another
+name. Head and checks come from one response; if the head moves, the message reports
+`old -> new` and gives no verdict. Exit codes: 0 reported, 1 reported with failed
+checks, 2 usage, 3 forge or tool error, 4 no checks configured (the PR reports none),
+5 checks not registered (the named check never appeared before the timeout; the
+checks that did appear are listed on stderr).
 Use `--gate <name>` for an approval-dependent check. If the line reports CI
 failure, dispatch a fix lane at once. A moved head needs a new watcher.
 CI is the reference environment: if local checks skip a CI step, such as browser

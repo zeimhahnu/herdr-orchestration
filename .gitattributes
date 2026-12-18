@@ -1,0 +1,8 @@
+*.sh text eol=lf
+install.sh text eol=lf
+check.sh text eol=lf
+scripts/lane text eol=lf
+scripts/pr-watch text eol=lf
+scripts/check-slots text eol=lf
+scripts/half-compact text eol=lf
+tests/fake-hc text eol=lf
