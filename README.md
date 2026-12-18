@@ -84,6 +84,8 @@ Reviewers check the exact SHA, targeted tests, and the final check log, once.
 At most one fix round follows. An authorized orchestrator publishes a draft PR;
 auto-merge is allowed only when bound to its full head SHA and protected by gates.
 
+Platform support (Linux, Windows with WSL2, macOS) is in [platforms](docs/platforms.md).
+
 Read [principles](docs/principles.md), [the loop](docs/roles-and-loop.md),
 [models](docs/models-and-context.md), [operations](docs/operations.md) and
 [remote machines](docs/remote-machine.md). Templates are under `prompts/`.

@@ -103,6 +103,28 @@ class LaneTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "timeout"):
                 lane.wait_terminal("t1")
 
+    def test_wait_subprocess_timeout_covers_the_whole_deadline(self):
+        # A quiet task that settles after 180 s; the fake transport enforces the
+        # subprocess timeout without sleeping.
+        seen = []
+
+        def run(argv, text, capture_output, timeout):
+            seen.append((argv, timeout))
+            if argv[2] == "wait":
+                if timeout < 180:
+                    raise subprocess.TimeoutExpired(argv, timeout)
+                return subprocess.CompletedProcess(argv, 0, json.dumps(
+                    {"terminal": "t1", "reason": "status", "status": "idle"}), "")
+            return subprocess.CompletedProcess(argv, 0, "{}", "")
+
+        with patch.object(lane.subprocess, "run", run):
+            self.assertEqual(lane.wait_terminal("t1", 3600)["reason"], "status")
+            lane.hc("get", "t1")
+        wait, get = seen
+        self.assertIn("3600", wait[0])
+        self.assertGreaterEqual(wait[1], 3600)
+        self.assertEqual(get[1], lane.SHORT_TIMEOUT)
+
     def test_wait_rejects_other_target_and_blocked(self):
         with patch.object(lane, "hc", return_value={"terminal": "t2", "reason": "status"}):
             with self.assertRaisesRegex(RuntimeError, "target changed"):
