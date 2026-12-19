@@ -11,6 +11,7 @@ import json
 import os
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import textwrap
@@ -29,11 +30,21 @@ class DemoError(RuntimeError):
 
 
 def run(argv, *, env, cwd=None, timeout=20, check=True, expected=None):
-    try:
-        proc = subprocess.run(argv, env=env, cwd=cwd, text=True,
-                              capture_output=True, timeout=timeout)
-    except subprocess.TimeoutExpired as error:
-        raise DemoError(f"timeout running {Path(argv[0]).name}") from error
+    with subprocess.Popen(argv, env=env, cwd=cwd, text=True,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          start_new_session=True) as child:
+        try:
+            stdout, stderr = child.communicate(timeout=timeout)
+        except BaseException as error:  # Also clean up the group on interrupt.
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            child.communicate()
+            if isinstance(error, subprocess.TimeoutExpired):
+                raise DemoError(f"timeout running {Path(argv[0]).name}") from error
+            raise
+    proc = subprocess.CompletedProcess(argv, child.returncode, stdout, stderr)
     if expected is not None:
         if proc.returncode != expected:
             raise DemoError(f"{Path(argv[0]).name} exited {proc.returncode}, expected {expected}")
@@ -51,7 +62,7 @@ def write_deny_stubs(directory, log_path):
     directory.mkdir(parents=True)
     script = (
         "#!/bin/sh\n"
-        f"printf '%s\\n' \"$(basename \"$0\")\" >> {shlex.quote(str(log_path))}\n"
+        f"printf '%s\\n' \"${{0##*/}}\" >> {shlex.quote(str(log_path))}\n"
         "exit 97\n"
     )
     for name in OUTWARD_TOOLS:
@@ -129,7 +140,7 @@ AGENT = textwrap.dedent('''\
 def prepare_environment(tmp):
     home = tmp / "home"
     home.mkdir()
-    for name in ("xdg-config", "xdg-state", "xdg-cache", "empty-hooks"):
+    for name in ("xdg-config", "xdg-state", "xdg-cache", "xdg-data"):
         (tmp / name).mkdir()
     gitconfig = tmp / "gitconfig"
     gitconfig.write_text(
@@ -140,25 +151,28 @@ def prepare_environment(tmp):
         "\tdefaultBranch = main\n"
         "[commit]\n"
         "\tgpgsign = false\n"
-        f"[core]\n\thooksPath = {tmp / 'empty-hooks'}\n")
+        "[core]\n\thooksPath = /dev/null\n")
     fixture_bin = tmp / "bin"
     fixture_bin.mkdir()
     (fixture_bin / "hc").symlink_to(FAKE_HC)
+    (fixture_bin / "python3").symlink_to(Path(sys.executable).absolute())
+    for name in ("git", "test", "mkdir"):
+        executable = shutil.which(name)
+        if executable is None:
+            raise DemoError(f"required local tool is missing: {name}")
+        (fixture_bin / name).symlink_to(Path(executable).absolute())
     deny_bin = tmp / "deny-bin"
     deny_log = tmp / "deny.log"
     write_deny_stubs(deny_bin, deny_log)
-    env = os.environ.copy()
-    for key in list(env):
-        if key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
-                   "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"):
-            env.pop(key, None)
-        if key.startswith("GIT_CONFIG_KEY_") or key.startswith("GIT_CONFIG_VALUE_"):
-            env.pop(key, None)
-    env.update({
+    # An allowlist keeps Git object, template, trace and other inherited paths
+    # (and unrelated Python/tool settings) outside the child environment.
+    env = {
         "HOME": str(home),
         "XDG_CONFIG_HOME": str(tmp / "xdg-config"),
         "XDG_STATE_HOME": str(tmp / "xdg-state"),
         "XDG_CACHE_HOME": str(tmp / "xdg-cache"),
+        "XDG_DATA_HOME": str(tmp / "xdg-data"),
+        "TMPDIR": str(tmp),
         "GIT_CONFIG_GLOBAL": str(gitconfig),
         "GIT_CONFIG_SYSTEM": os.devnull,
         "GIT_CONFIG_NOSYSTEM": "1",
@@ -169,8 +183,8 @@ def prepare_environment(tmp):
         "GIT_AUTHOR_DATE": FIXED_DATE,
         "GIT_COMMITTER_DATE": FIXED_DATE,
         "FAKE_HC_STATE": str(tmp / "fake-hc.json"),
-        "PATH": str(fixture_bin) + os.pathsep + str(deny_bin) + os.pathsep + env.get("PATH", ""),
-    })
+        "PATH": os.pathsep.join((str(fixture_bin), str(deny_bin))),
+    }
     resolved = shutil.which("hc", path=env["PATH"])
     if resolved is None or Path(resolved).resolve() != FAKE_HC.resolve():
         raise DemoError("fixture fake hc is not first on PATH")
@@ -183,7 +197,7 @@ def prepare_fixtures(tmp, env):
     write_fixture(kit / "scripts/lane", LANE.read_text(), 0o755)
     write_fixture(kit / "extensions/guard-rails.ts",
                   "// SIMULATED tracked toy guard fixture for the offline demo.\n")
-    git(["init", "-q", "-b", "main"], env, kit)
+    git(["init", "-q", "--template=", "-b", "main"], env, kit)
     git(["add", "scripts/lane", "extensions/guard-rails.ts"], env, kit)
     git(["commit", "-q", "-m", "Offline demo kit fixture"], env, kit)
 
@@ -195,7 +209,7 @@ def prepare_fixtures(tmp, env):
                   "if text != 'status=ready':\n"
                   "    raise SystemExit('fixture check failed')\n"
                   "print('fixture check ok: status=ready')\n")
-    git(["init", "-q", "-b", "main"], env, repo)
+    git(["init", "-q", "--template=", "-b", "main"], env, repo)
     git(["add", "app.txt", "check.py"], env, repo)
     git(["commit", "-q", "-m", "Offline demo fixture base"], env, repo)
 
@@ -354,7 +368,12 @@ def main():
         print(f"SIMULATED complete: checked_sha={sha} reviewed_sha={sha}")
 
 
+def terminate(signum, _frame):
+    raise SystemExit(128 + signum)
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, terminate)
     try:
         main()
     except (DemoError, OSError, ValueError, KeyError, json.JSONDecodeError) as error:

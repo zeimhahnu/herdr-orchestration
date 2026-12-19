@@ -57,12 +57,18 @@ class OfflineDemoTests(unittest.TestCase):
         (self.home / ".pi/settings.json").write_text('{"sentinel": true}\n')
         (self.home / ".config").mkdir()
         (self.home / ".config/sentinel").write_text("untouched\n")
+        self.object_store = self.home / "external-objects"
+        self.object_store.mkdir()
+        self.demo_tmp = self.home / "demo-temp"
+        self.demo_tmp.mkdir()
         self.env = os.environ.copy()
         self.env.update({
             "HOME": str(self.home),
             "XDG_CONFIG_HOME": str(self.home / "xdg-config"),
             "XDG_STATE_HOME": str(self.home / "xdg-state"),
             "XDG_CACHE_HOME": str(self.home / "xdg-cache"),
+            "TMPDIR": str(self.demo_tmp),
+            "GIT_OBJECT_DIRECTORY": str(self.object_store),
             "PATH": str(self.deny_bin) + os.pathsep + self.env.get("PATH", ""),
         })
 
@@ -77,10 +83,17 @@ class OfflineDemoTests(unittest.TestCase):
             stdout, stderr = proc.communicate(timeout=deadline)
         except subprocess.TimeoutExpired:
             try:
-                os.killpg(proc.pid, signal.SIGKILL)
+                proc.terminate()  # Let the demo kill its active child group.
             except ProcessLookupError:
                 pass
-            proc.communicate()
+            try:
+                proc.communicate(timeout=2)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.communicate()
             self.fail("offline demo exceeded its 60s process deadline")
         elapsed = time.monotonic() - started
         return proc.returncode, stdout, stderr, elapsed
@@ -140,6 +153,8 @@ class OfflineDemoTests(unittest.TestCase):
             traces.append(json.loads(trace.read_text()))
 
         self.assertEqual(outputs[0], outputs[1])
+        self.assertEqual(list(self.object_store.iterdir()), [])
+        self.assertEqual(list(self.demo_tmp.iterdir()), [])
         self.assertEqual(snapshot(self.home), before)
         self.assertFalse(self.outward_log.exists() and self.outward_log.read_text().strip())
 
