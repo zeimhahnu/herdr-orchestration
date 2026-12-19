@@ -84,7 +84,7 @@ with open(os.environ["FAKE_HC_CALLS"], "a") as log:
     log.write(json.dumps(args) + "\n")
 data = json.loads(Path(os.environ["FAKE_HC_STATE"]).read_text())
 if data.get("fail"):
-    print("terminal unavailable", file=sys.stderr)
+    print("SECRET_UNAVAILABLE_RAW", file=sys.stderr)
     raise SystemExit(1)
 if args[:1] != ["get"]:
     raise SystemExit("unexpected fake hc action")
@@ -93,7 +93,9 @@ if mutate:
     path = Path(mutate)
     record = json.loads(path.read_text())
     record["generation"] = int(record.get("generation", 0)) + 1
-    path.write_text(json.dumps(record, indent=2) + "\n")
+    replacement = path.with_suffix(".new")
+    replacement.write_text(json.dumps(record, indent=2) + "\n")
+    replacement.replace(path)
 print(json.dumps(data["terminal"]))
 '''
 
@@ -113,6 +115,7 @@ class DoctorTests(unittest.TestCase):
         git(self.kit, "commit", "-qm", "fixture")
         self.bin = self.root / "bin"
         self.bin.mkdir()
+        (self.bin / "python3").symlink_to(sys.executable)
         self.trace = self.root / "trace.jsonl"
         self.real_git = shutil.which("git")
         self.write_tool("git", GIT_SHIM)
@@ -125,7 +128,7 @@ class DoctorTests(unittest.TestCase):
         (self.home / ".pi/agent/settings.json").write_text('{"theme":"SECRET_SETTINGS_SENTINEL"}\n')
         (self.home / ".config/gh/hosts.yml").write_text("SECRET_GH_HOST_SENTINEL\n")
         self.env = os.environ.copy()
-        self.env["PATH"] = os.pathsep.join((str(self.bin), "/usr/bin", "/bin"))
+        self.env["PATH"] = str(self.bin)
         self.env["HOME"] = str(self.home)
         self.env["TRACE_FILE"] = str(self.trace)
         self.env["REAL_GIT"] = self.real_git
@@ -279,6 +282,28 @@ class DoctorTests(unittest.TestCase):
         self.assertEqual([args for name, args in calls if name == "hc"], [])
         self.assert_no_secret_reads_or_writes(events, bad_state)
 
+        # Valid JSON with invalid lane metadata and a link that is not a lane record.
+        self.write_tool("hc", tool_script("hc", "hc 0.1.23"))
+        bad_record.write_text('{"status":"prompted"}')
+        linked = bad_state / "linked-review.json"
+        linked.symlink_to(self.home / ".pi/agent/auth.json")
+        result, events, calls = self.run_doctor("--state", str(bad_state))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("broken-coder.json, linked-review.json", result.stdout)
+        self.assertFalse(any(event[:2] == ["open", str(linked)] for event in events))
+        self.assert_no_secret_reads_or_writes(events, bad_state)
+
+        # Early checkpoints are real records even before argv/address exist.
+        bad_record.unlink()
+        linked.unlink()
+        good = dict(status="preparing", role="coder", on=None, terminal=None,
+                    worktree="/fixture/api", branch="agent/api", base="main",
+                    model="family/model", session="/fixture/api.jsonl",
+                    labels={"lane.run": bad_state.name, "lane.role": "coder"})
+        bad_record.write_text(json.dumps(good))
+        result, _, _ = self.run_doctor("--state", str(bad_state))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
         usage = subprocess.run(
             [sys.executable, str(self.kit / "scripts/doctor"), "--bogus"],
             env=self.env, text=True, capture_output=True, timeout=30)
@@ -293,6 +318,7 @@ class InspectTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.bin = self.root / "bin"
         self.bin.mkdir()
+        (self.bin / "python3").symlink_to(sys.executable)
         hc_path = self.bin / "hc"
         hc_path.write_text(READONLY_HC)
         hc_path.chmod(0o755)
@@ -300,7 +326,7 @@ class InspectTests(unittest.TestCase):
         self.calls_file = self.root / "hc-calls.jsonl"
         self.calls_file.write_text("")
         self.env = os.environ.copy()
-        self.env["PATH"] = os.pathsep.join((str(self.bin), "/usr/bin", "/bin"))
+        self.env["PATH"] = str(self.bin)
         self.env["FAKE_HC_STATE"] = str(self.state_file)
         self.env["FAKE_HC_CALLS"] = str(self.calls_file)
 
@@ -418,6 +444,23 @@ class InspectTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), wrong_shape)
         self.assertEqual(self.calls(), [])
 
+        # Remote records may not resolve a local address or a name selector.
+        for address in ("t1", "demo-api-coder", "other/t1"):
+            with self.subTest(saved_address=address):
+                path.write_text(json.dumps(dict(record, terminal=address)))
+                result = self.run_inspect(state, "demo-api-coder")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("terminal address", result.stderr)
+                self.assertEqual(self.calls(), [])
+        path.unlink()
+        target = self.root / "outside.json"
+        target.write_text(json.dumps(record))
+        path.symlink_to(target)
+        result = self.run_inspect(state, "demo-api-coder")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("malformed", result.stderr)
+        self.assertEqual(self.calls(), [])
+
         changing = self.root / "changing"
         changing.mkdir()
         record, changed_path = self.record(changing)
@@ -443,9 +486,18 @@ class InspectTests(unittest.TestCase):
         result = self.run_inspect(unreachable, "demo-api-coder")
         self.assertEqual(result.returncode, 1)
         self.assertIn("unreachable", result.stderr)
+        self.assertNotIn("SECRET_UNAVAILABLE_RAW", result.stdout + result.stderr)
         self.assertEqual(self.calls(), [["get", "remote/t1"]])
         self.assertEqual(unreachable_path.read_bytes(), unreachable_bytes)
         self.assertEqual(sorted(p.name for p in unreachable.iterdir()), ["demo-api-coder.json"])
+
+        self.reset_calls()
+        self.state_file.write_text(json.dumps({"terminal": []}))
+        result = self.run_inspect(unreachable, "demo-api-coder")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("unreadable", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual(self.calls(), [["get", "remote/t1"]])
 
         self.reset_calls()
         invalid_name = self.run_inspect(absent, "../bad-coder")

@@ -6,6 +6,7 @@ import os
 import platform
 import re
 import shutil
+import stat
 import subprocess
 from pathlib import Path
 
@@ -13,6 +14,9 @@ ROOT = Path(__file__).resolve().parents[1]
 PROBE_TIMEOUT = 5
 VERSION_RE = re.compile(r"v?\d+(?:\.\d+)+(?:[-+._A-Za-z0-9]*)?")
 SAFE_RE = re.compile(r"[^A-Za-z0-9._+/-]+")
+LANE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]*-(coder|review)")
+LANE_STATUSES = ("preparing", "starting", "started", "prompt-stalled",
+                 "prompted", "closing", "closed")
 
 
 def bounded(value, limit=100):
@@ -41,7 +45,8 @@ def probe(name, required, executable):
                 "install gh only for PR/forge checks)"), None
     try:
         result = subprocess.run([executable, "--version"], stdin=subprocess.DEVNULL,
-                                capture_output=True, text=True, timeout=PROBE_TIMEOUT)
+                                capture_output=True, encoding="utf-8", errors="replace",
+                                timeout=PROBE_TIMEOUT)
     except subprocess.TimeoutExpired:
         if required:
             message = f"{name} --version timed out; repair the installation"
@@ -71,7 +76,7 @@ def git_run(git_executable, directory, *args):
     env["GIT_OPTIONAL_LOCKS"] = "0"
     env["GIT_TERMINAL_PROMPT"] = "0"
     return subprocess.run([git_executable, "-C", str(directory), *args],
-                          stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace",
                           timeout=PROBE_TIMEOUT, env=env)
 
 
@@ -109,10 +114,47 @@ def check_extensions(git_executable):
     return "ok (guard-rails.ts tracked and clean)", None
 
 
+def lane_record_ok(path):
+    if len(path.stem) > 32 or not LANE_NAME.fullmatch(path.stem):
+        return False
+    if not stat.S_ISREG(path.lstat().st_mode):
+        return False
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, encoding="utf-8") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            return False
+        data = json.load(stream)
+    if not isinstance(data, dict):
+        return False
+    role = path.stem.rsplit("-", 1)[1]
+    status, on, labels = data.get("status"), data.get("on"), data.get("labels")
+    if (status not in LANE_STATUSES or data.get("role") != role
+            or (on is not None and not isinstance(on, str))
+            or not all(isinstance(data.get(k), str) and data[k]
+                       for k in ("worktree", "branch", "base", "model", "session"))
+            or not isinstance(labels, dict) or labels.get("lane.role") != role
+            or not isinstance(labels.get("lane.run"), str) or not labels["lane.run"]):
+        return False
+    terminal, argv = data.get("terminal"), data.get("argv")
+    if status == "preparing":
+        return terminal is None and argv is None
+    if not isinstance(argv, list) or not argv or not all(isinstance(v, str) for v in argv):
+        return False
+    if status == "starting" and terminal is None:
+        return True
+    expected = (re.escape(on) + "/" if on else "") + r"t[0-9a-z]+"
+    return isinstance(terminal, str) and re.fullmatch(expected, terminal) is not None
+
+
 def check_state(state):
     shown = bounded(state, 160)
-    if not os.path.lexists(state):
+    try:
+        state.lstat()
+    except FileNotFoundError:
         return f"ok (missing; fresh run allowed; not created at {shown})", None
+    except (OSError, ValueError):
+        message = f"cannot access state path: {shown}; check permissions or choose another --state"
+        return f"blocker {message}", message
     if not state.is_dir():
         message = f"state path exists and is not a directory: {shown}; move it aside or choose another --state"
         return f"blocker {message}", message
@@ -134,12 +176,9 @@ def check_state(state):
             continue
         records += 1
         try:
-            if not path.is_file():
-                raise ValueError
-            data = json.loads(path.read_text())
-            if not isinstance(data, dict) or not isinstance(data.get("status"), str):
-                raise ValueError
-        except (OSError, ValueError, json.JSONDecodeError):
+            if not lane_record_ok(path):
+                invalid.append(path.name)
+        except (OSError, ValueError, RecursionError):
             invalid.append(path.name)
     if invalid:
         names = ", ".join(bounded(name, 40) for name in invalid[:5])

@@ -5,6 +5,7 @@ import json
 import os
 import math
 import re
+import stat
 import subprocess
 import time
 from pathlib import Path
@@ -73,6 +74,8 @@ def wait_terminal(terminal, seconds=60, *options):
 
 def identity_check(args, data):
     info = hc("get", data["terminal"])
+    if not isinstance(info, dict):
+        raise RuntimeError("invalid terminal identity response")
     drift = []
     if info.get("address") != data["terminal"]:
         drift.append("address")
@@ -84,8 +87,8 @@ def identity_check(args, data):
         drift.append("argv")
     if info.get("die_with_parent"):
         drift.append("die_with_parent")
-    labels = info.get("labels") if isinstance(info.get("labels"), dict) else {}
-    if any(labels.get(k) != v for k, v in data["labels"].items()):
+    labels = info.get("labels", {})
+    if not isinstance(labels, dict) or any(labels.get(k) != v for k, v in data["labels"].items()):
         drift.append("labels")
     return info, drift
 
@@ -217,31 +220,47 @@ def canonical(data):
 
 def read_record(args):
     path = args.state / f"{args.name}.json"
+    malformed = f"lane record malformed: {path}; inspect or move it aside manually"
     try:
-        raw = path.read_text()
+        if not stat.S_ISREG(path.lstat().st_mode):
+            raise RuntimeError(malformed)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, encoding="utf-8") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise RuntimeError(malformed)
+            data = json.load(stream)
     except FileNotFoundError:
         raise RuntimeError(f"lane record missing: {path}; check --state and NAME, never start a duplicate")
     except OSError as error:
         raise RuntimeError(f"lane record unreadable: {path} ({error.strerror or 'I/O error'})")
-    try:
-        data = json.loads(raw)
-    except json.JSONDecodeError:
-        raise RuntimeError(f"lane record malformed: {path}; inspect or move it aside manually")
+    except (ValueError, RecursionError):
+        raise RuntimeError(malformed) from None
     if (not isinstance(data, dict)
             or not isinstance(data.get("terminal"), str) or not data["terminal"]
             or not isinstance(data.get("worktree"), str) or not data["worktree"]
-            or not isinstance(data.get("argv"), list)
+            or not isinstance(data.get("argv"), list) or not data["argv"]
             or not all(isinstance(item, str) for item in data["argv"])
             or not isinstance(data.get("labels"), dict)
             or not all(isinstance(key, str) and isinstance(value, str)
                        for key, value in data["labels"].items())
+            or not data["labels"].get("lane.run")
+            or data["labels"].get("lane.role") != args.name.rsplit("-", 1)[1]
             or not isinstance(data.get("status"), str)):
         raise RuntimeError(f"lane record malformed: {path}; missing or invalid identity fields")
+    on = data.get("on")
+    if on is not None and not isinstance(on, str):
+        raise RuntimeError(malformed)
+    expected = (re.escape(on) + "/" if on else "") + r"t[0-9a-z]+"
+    if not re.fullmatch(expected, data["terminal"]):
+        raise RuntimeError(f"lane record malformed: {path}; terminal address does not match recorded placement")
     return data
 
 
 def display(value, limit=120):
-    return " ".join(str(value).split())[:limit]
+    if not isinstance(value, (str, int)):
+        return "unknown"
+    text = " ".join(str(value).split())[:limit]
+    return "".join(c for c in text if c.isprintable()) or "unknown"
 
 
 def inspect(args):
@@ -249,8 +268,8 @@ def inspect(args):
     saved = canonical(snapshot)
     try:
         info, drift = identity_check(args, snapshot)
-    except (RuntimeError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
-        raise RuntimeError(f"terminal unreachable or unreadable: {error}; inspect manually, no automatic retry")
+    except (RuntimeError, OSError, ValueError, KeyError, RecursionError, subprocess.TimeoutExpired):
+        raise RuntimeError("terminal unreachable or unreadable; inspect manually, no automatic retry") from None
     current = read_record(args)
     if canonical(current) != saved:
         raise RuntimeError("lane record changed during inspect; inspect again after other operations finish")
