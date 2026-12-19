@@ -92,8 +92,9 @@ class LaneTests(unittest.TestCase):
         self.update(messages=2)
         lane.start(self.args)
         self.update(messages=2)
-        with contextlib.redirect_stdout(io.StringIO()):
-            lane.wait(self.args)
+        with patch("sys.argv", ["lane", "--state", str(self.state), "wait", self.args.name]), \
+                contextlib.redirect_stdout(io.StringIO()):
+            lane.main()
         self.assertEqual(len(self.calls("wait")), 6)
         self.assertEqual(len(self.calls("send")), 1)
 
@@ -131,8 +132,10 @@ class LaneTests(unittest.TestCase):
                 lane.wait_terminal("t1")
         lane.start(self.args)
         self.update(wait_reason="blocked")
-        with self.assertRaisesRegex(RuntimeError, "not settled"):
-            lane.wait(self.args)
+        with patch("sys.argv", ["lane", "--state", str(self.state), "wait", self.args.name]), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(RuntimeError, "not settled"):
+                lane.main()
 
     def test_send_stalled_is_not_replayed(self):
         lane.start(self.args)

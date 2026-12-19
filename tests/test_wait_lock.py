@@ -31,6 +31,7 @@ os.write(fd, line.encode())
 os.close(fd)
 
 lock_path = state_path.with_name(state_path.name + ".lock")
+wait_marker = os.environ.get("FAKE_WAIT_MARKER")
 
 def read_locked():
     lock = open(lock_path, "a")
@@ -46,9 +47,9 @@ def save_unlock(lock, data, answer):
     lock.close()
     print(json.dumps(answer))
 
-def barrier(terminal):
-    ready = os.environ.get("FAKE_WAIT_READY")
-    release = os.environ.get("FAKE_WAIT_RELEASE")
+def barrier(terminal, ready_name, release_name):
+    ready = os.environ.get(ready_name)
+    release = os.environ.get(release_name)
     if ready and release:
         with open(ready, "w") as stream:
             stream.write(terminal + "\n")
@@ -67,9 +68,11 @@ if action == "run":
     save_unlock(lock, data, terminal)
 elif action == "get":
     lock, data = read_locked()
+    if wait_marker and Path(wait_marker).exists():
+        barrier(args[0], "FAKE_GET_READY", "FAKE_GET_RELEASE")
     save_unlock(lock, data, data["terminal"])
 elif action == "wait":
-    barrier(args[0])
+    barrier(args[0], "FAKE_WAIT_READY", "FAKE_WAIT_RELEASE")
     lock, data = read_locked()
     if data.get("wait_reason"):
         answer = {"reason": data["wait_reason"], "terminal": args[0]}
@@ -77,6 +80,8 @@ elif action == "wait":
         data.setdefault("terminal", {})["status"] = {"app": "pi", "state": "idle"}
         answer = {"reason": "status", "status": "idle", "terminal": args[0]}
     save_unlock(lock, data, answer)
+    if wait_marker:
+        Path(wait_marker).write_text("1\n")
 elif action == "send":
     lock, data = read_locked()
     answer = {"started": not data.get("stalled", False)}
@@ -218,6 +223,11 @@ class WaitLockTests(unittest.TestCase):
         self.assertEqual(ready.strip(), "t1")
         return barrier, process
 
+    def probe_state_lock(self, state):
+        with open(state / ".lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
     def calls(self):
         text = self.calls_log.read_text()
         return [json.loads(line) for line in text.splitlines() if line]
@@ -313,7 +323,40 @@ class WaitLockTests(unittest.TestCase):
                 else:
                     self.assertEqual(path.read_bytes(), expected_bytes)
 
+    def test_wait_reacquires_state_lock_before_post_wait_checks(self):
+        state = self.new_state("reacquire")
+        name = "demo-api-coder"
+        self.start_lane(state, name, "reacquire")
+        wait_barrier = Barrier(self.root)
+        self.addCleanup(wait_barrier.close)
+        get_barrier = Barrier(self.root)
+        self.addCleanup(get_barrier.close)
+        env = dict(self.env,
+                   FAKE_WAIT_READY=str(wait_barrier.ready_path),
+                   FAKE_WAIT_RELEASE=str(wait_barrier.release_path),
+                   FAKE_GET_READY=str(get_barrier.ready_path),
+                   FAKE_GET_RELEASE=str(get_barrier.release_path),
+                   FAKE_WAIT_MARKER=str(self.root / "wait-done"))
+        process = self.spawn_process(
+            self.lane_argv(state, "wait", name, "--timeout", "60"), env)
+        self.assertEqual(wait_barrier.wait_ready(10).strip(), "t1")
+        self.probe_state_lock(state)
+        wait_barrier.release()
+        self.assertEqual(get_barrier.wait_ready(10).strip(), "t1")
+        with self.assertRaises(BlockingIOError):
+            self.probe_state_lock(state)
+        get_barrier.release()
+        stdout, stderr = process.communicate(timeout=10)
+        self.assertEqual(process.returncode, 0, stderr)
+        self.assertEqual(json.loads(stdout)["status"], "idle")
+
     def test_two_writer_starts_cannot_share_one_worktree(self):
+        # Proves two starts released together never share one worktree: one
+        # records the lane and runs hc once, the other sees it and refuses. It
+        # cannot prove the state lock alone closes the sibling-scan to
+        # "preparing" window, because the gates only align the launchers before
+        # main() and there is no hc or git call inside that window to hold a
+        # process at; narrowing or dropping the lock there could still pass.
         state = self.new_state("writers")
         gated = self.root / "gated-lane"
         gated.write_text(GATED_LANE)
