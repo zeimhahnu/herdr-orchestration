@@ -71,12 +71,28 @@ def wait_terminal(terminal, seconds=60, *options):
             return result
 
 
-def identity(args, data):
+def identity_check(args, data):
     info = hc("get", data["terminal"])
-    if (info.get("address") != data["terminal"] or info.get("name") != args.name
-            or info.get("cwd") != data["worktree"] or info.get("argv") != data["argv"]
-            or info.get("die_with_parent")
-            or any(info.get("labels", {}).get(k) != v for k, v in data["labels"].items())):
+    drift = []
+    if info.get("address") != data["terminal"]:
+        drift.append("address")
+    if info.get("name") != args.name:
+        drift.append("name")
+    if info.get("cwd") != data["worktree"]:
+        drift.append("cwd")
+    if info.get("argv") != data["argv"]:
+        drift.append("argv")
+    if info.get("die_with_parent"):
+        drift.append("die_with_parent")
+    labels = info.get("labels") if isinstance(info.get("labels"), dict) else {}
+    if any(labels.get(k) != v for k, v in data["labels"].items()):
+        drift.append("labels")
+    return info, drift
+
+
+def identity(args, data):
+    info, drift = identity_check(args, data)
+    if drift:
         raise RuntimeError("terminal identity changed; never control a replacement")
     return info
 
@@ -195,6 +211,74 @@ def load(args):
     return json.loads((args.state / f"{args.name}.json").read_text())
 
 
+def canonical(data):
+    return json.dumps(data, sort_keys=True, separators=(",", ":"))
+
+
+def read_record(args):
+    path = args.state / f"{args.name}.json"
+    try:
+        raw = path.read_text()
+    except FileNotFoundError:
+        raise RuntimeError(f"lane record missing: {path}; check --state and NAME, never start a duplicate")
+    except OSError as error:
+        raise RuntimeError(f"lane record unreadable: {path} ({error.strerror or 'I/O error'})")
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        raise RuntimeError(f"lane record malformed: {path}; inspect or move it aside manually")
+    if (not isinstance(data, dict)
+            or not isinstance(data.get("terminal"), str) or not data["terminal"]
+            or not isinstance(data.get("worktree"), str) or not data["worktree"]
+            or not isinstance(data.get("argv"), list)
+            or not all(isinstance(item, str) for item in data["argv"])
+            or not isinstance(data.get("labels"), dict)
+            or not all(isinstance(key, str) and isinstance(value, str)
+                       for key, value in data["labels"].items())
+            or not isinstance(data.get("status"), str)):
+        raise RuntimeError(f"lane record malformed: {path}; missing or invalid identity fields")
+    return data
+
+
+def display(value, limit=120):
+    return " ".join(str(value).split())[:limit]
+
+
+def inspect(args):
+    snapshot = read_record(args)
+    saved = canonical(snapshot)
+    try:
+        info, drift = identity_check(args, snapshot)
+    except (RuntimeError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
+        raise RuntimeError(f"terminal unreachable or unreadable: {error}; inspect manually, no automatic retry")
+    current = read_record(args)
+    if canonical(current) != saved:
+        raise RuntimeError("lane record changed during inspect; inspect again after other operations finish")
+    status = info.get("status") if isinstance(info.get("status"), dict) else {}
+    recorded = " ".join([
+        f"name={display(args.name, 40)}",
+        f"status={display(snapshot.get('status'), 40)}",
+        f"generation={display(snapshot.get('generation', '?'), 20)}",
+        f"terminal={display(snapshot['terminal'], 80)}",
+        f"branch={display(snapshot.get('branch', '?'), 80)}",
+        f"role={display(snapshot.get('role', '?'), 20)}",
+        f"model={display(snapshot.get('model', '?'), 80)}",
+        f"worktree={display(snapshot.get('worktree', '?'), 160)}",
+    ])
+    observed = " ".join([
+        f"state={display(info.get('state', 'unknown'), 40)}",
+        f"app={display(status.get('app', 'unknown'), 40)}",
+        f"status={display(status.get('state', 'unknown'), 40)}",
+    ])
+    blocked = status.get("state") in ("blocked", "error") or info.get("state") == "blocked"
+    print("recorded: " + recorded)
+    print("observed: " + observed + (" (blocked)" if blocked else ""))
+    print("identity: " + ("match" if not drift else "drift (" + ", ".join(drift) + ")"))
+    print("next: manual check hc read " + display(snapshot["terminal"], 80)
+          + ", the session and result files, and git; no automatic retry or recovery")
+    return 1 if drift else 0
+
+
 def send(args):
     text = prompt_text(args.prompt)
     submit(args, load(args), text)
@@ -271,6 +355,7 @@ def main():
     waiter.add_argument("--timeout", type=int, default=3600, help="seconds (default 3600)")
     sub.add_parser("close").add_argument("name")
     sub.add_parser("ls")
+    sub.add_parser("inspect").add_argument("name")
     args = parser.parse_args()
     if fcntl is None or os.name == "nt":
         raise SystemExit("lane needs POSIX fcntl/flock: run it inside Linux or WSL2 "
@@ -278,6 +363,8 @@ def main():
     if hasattr(args, "name") and (len(args.name) > 32 or not re.fullmatch(NAME, args.name)):
         parser.error("name must be 1–32 lowercase letters/digits/_/- and end in -coder or -review")
     args.state = args.state.resolve()
+    if args.action == "inspect":
+        raise SystemExit(inspect(args))
     args.state.mkdir(parents=True, exist_ok=True)
     with (args.state / ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)

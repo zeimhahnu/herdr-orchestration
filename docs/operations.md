@@ -10,6 +10,7 @@ lane [--state DIR] wait NAME
 lane wait NAME --timeout S (default 3600)
 lane [--state DIR] close NAME
 lane [--state DIR] ls
+lane [--state DIR] inspect NAME
 ```
 
 Default state is ./.lanes. Use a unique durable directory for real work.
@@ -38,6 +39,41 @@ Name, address, labels, argv and cwd must still match. No replacement is killed.
 Repeated successful close is a no-op. A crash between rm and saving closed needs
 manual reconciliation (verify absence before marking closed); never recreate it.
 Worktrees are never deleted by close. Keep local commits until safely integrated.
+`inspect NAME` is read-only: it validates the name, reads one atomic record, calls
+only `hc get` for the qualified recorded terminal through the identity seam,
+compares the canonical saved metadata, and rereads the record to reject a change
+during the request. It prints recorded state, observed status, identity match or
+drift, and a manual next check without dumping the prompt or full argv. Exit is 0
+for a readable matching identity even when blocked (reported as blocked), 1 for
+missing, malformed, mismatched or unreachable state, and 2 for usage. It never
+retries, mutates, creates state or takes the wait lock.
+
+## Read-only diagnostics from the controller checkout
+
+This slice does not install `doctor` or `inspect` as PATH aliases. Run the
+checked-out scripts from a known controller checkout, for example:
+
+```sh
+scripts/doctor --state /path/to/state
+scripts/lane --state /path/to/state inspect demo-api-coder
+```
+
+`scripts/doctor` is a simple POSIX stdlib inventory of OS/shell and the bounded
+`--version` argv of required `hc`, Pi, Git, plus optional `gh`. A missing `gh` is
+not a blocker and reports forge-free operation guidance. It checks the trusted
+`extensions/guard-rails.ts` file is tracked and clean using only read-only Git
+metadata, and checks the state path shape and access: missing state is allowed
+for a fresh run, while an existing wrong path or invalid lane record is reported
+as an actionable blocker. Exit is 0 when useful/ready, 1 on a blocker (reporting
+the first blocker and every blocker found), and 2 for argparse misuse. It never
+creates state, writes fixes, installs anything, reads credentials or auth/settings
+contents, launches a model, probes login, or calls `hc exec`; diagnostics are
+normalized and bounded instead of raw tool or environment output.
+
+These checks are manual and bounded. There is no port or recovery automation:
+after a drift, mismatch or blocker, inspect the terminal, record, session, result
+and git yourself before taking any action. `inspect` does not change `wait` lock
+semantics or any start, send, close or ls behavior.
 
 ## Watch every PR you open
 
