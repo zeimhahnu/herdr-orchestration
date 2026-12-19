@@ -11,6 +11,20 @@ owner → orchestrator → coder lanes (parallel) → cross-family review → dr
              └── optional remote orchestrator → remote lanes → result files
 ```
 
+## Starting points
+
+- **No accounts: offline demo** — `python3 examples/offline-demo.py` shows the
+  lane lifecycle (start, prompt, commit/check evidence, reviewer, ambiguous
+  send, close) in under a minute with fake hc and a scripted agent. Everything
+  is SIMULATED: no Pi, provider, forge, network or install.
+- **Forge-free local Pi + hc / VS Code** — the
+  [five-minute quickstart](#five-minute-quickstart) and the
+  [VS Code viewer guide](docs/vscode.md), with publishing disabled and an
+  owner-verified forge-free boundary.
+- **Protected team review (forge)** — the branch-protection and identity
+  requirements below, then [the loop](docs/roles-and-loop.md),
+  [operations](docs/operations.md) and [principles](docs/principles.md).
+
 ## Requirements
 
 - Linux or WSL, Python 3.11+, Git, and herdr-core with hc 0.1.23+.
