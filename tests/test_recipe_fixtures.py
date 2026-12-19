@@ -28,6 +28,7 @@ def inert_env(root):
         "NO_COLOR": "1",
         "CI": "true",
         "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPYCACHEPREFIX": str(cache / "pycache"),
         "PYTHONNOUSERSITE": "1",
         "PYTHONHASHSEED": "0",
         "NODE_ENV": "test",
