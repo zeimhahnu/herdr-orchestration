@@ -13,10 +13,15 @@ lane [--state DIR] ls
 ```
 
 Default state is ./.lanes. Use a unique durable directory for real work.
-One JSON per lane records terminal, paths, branch, model, session and labels.
-A per-state flock serializes operations. Prefer one owner process per state:
-a wait holds this lock, so use hc directly from another terminal for emergency
-inspection. Names end in -coder or -review, lowercase, at most 32 characters.
+One JSON per lane records terminal, paths, branch, model, session, labels and a
+monotonic checkpoint generation. A per-state flock serializes state writes and
+other operations; only an explicit wait releases it around the external wait,
+then reacquires it and requires the same record generation, qualified address
+and live settled terminal before reporting success. A missing, invalid or
+changed record holds with no success output and no side effect, and wait never
+checkpoints or sends. Another lane can therefore be inspected during a long
+wait, though an observation can be superseded and is never equivalent to a
+tested result. Names end in -coder or -review, lowercase, at most 32 characters.
 
 Start checkpoints before side effects. Repeated starts refuse, even after failure.
 Prompts are local files; leading !, / and blank files are rejected.

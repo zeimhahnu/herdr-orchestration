@@ -44,6 +44,7 @@ def save(path, data):
 
 
 def checkpoint(args, data, status):
+    data["generation"] = int(data.get("generation", 0)) + 1
     data["status"] = status
     save(args.state / f"{args.name}.json", data)
 
@@ -209,6 +210,23 @@ def wait(args):
     print(json.dumps(result))
 
 
+def wait_locked(args, lock):
+    snapshot = load(args)
+    identity(args, snapshot)
+    fcntl.flock(lock, fcntl.LOCK_UN)
+    try:
+        result = wait_terminal(snapshot["terminal"], getattr(args, "timeout", 3600))
+    finally:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+    current = load(args)
+    if current != snapshot:
+        raise RuntimeError("lane changed during wait; inspect before retrying")
+    if result.get("reason") != "status" or result.get("status") not in ("idle", "done"):
+        raise RuntimeError(f"lane not settled: {result}")
+    settled(identity(args, current), current)
+    print(json.dumps(result))
+
+
 def close(args):
     path = args.state / f"{args.name}.json"
     if not path.exists():
@@ -266,6 +284,8 @@ def main():
         if args.action == "ls":
             for path in sorted(args.state.glob("*.json")):
                 print(json.dumps({"name": path.stem, **json.loads(path.read_text())}))
+        elif args.action == "wait":
+            wait_locked(args, lock)
         else:
             globals()[args.action](args)
 
