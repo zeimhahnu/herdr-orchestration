@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""Read-only inventory and readiness checks. Never creates or changes anything."""
+import argparse
+import json
+import os
+import platform
+import re
+import shutil
+import stat
+import subprocess
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+PROBE_TIMEOUT = 5
+VERSION_RE = re.compile(r"v?\d+(?:\.\d+)+(?:[-+._A-Za-z0-9]*)?")
+SAFE_RE = re.compile(r"[^A-Za-z0-9._+/-]+")
+LANE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]*-(coder|review)")
+LANE_STATUSES = ("preparing", "starting", "started", "prompt-stalled",
+                 "prompted", "closing", "closed")
+
+
+def bounded(value, limit=100):
+    text = SAFE_RE.sub("", str(value or ""))
+    return text[:limit] or "unknown"
+
+
+def version_token(raw):
+    for line in str(raw or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        match = VERSION_RE.search(line)
+        if match:
+            return bounded(match.group(0), 40)
+        return ""
+    return ""
+
+
+def probe(name, required, executable):
+    if not executable:
+        if required:
+            message = f"{name} executable not found on PATH; install it or add it to PATH"
+            return f"blocker {message}", message
+        return ("optional missing (gh not found; forge-free operation is fine; "
+                "install gh only for PR/forge checks)"), None
+    try:
+        result = subprocess.run([executable, "--version"], stdin=subprocess.DEVNULL,
+                                capture_output=True, encoding="utf-8", errors="replace",
+                                timeout=PROBE_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        if required:
+            message = f"{name} --version timed out; repair the installation"
+            return f"blocker {message}", message
+        return "optional unavailable (gh --version timed out; forge-free operation is fine)", None
+    except OSError:
+        if required:
+            message = f"{name} --version could not run; repair the installation"
+            return f"blocker {message}", message
+        return "optional unavailable (gh --version could not run; forge-free operation is fine)", None
+    if result.returncode != 0:
+        if required:
+            message = f"{name} --version failed; repair the installation"
+            return f"blocker {message}", message
+        return "optional unavailable (gh --version failed; forge-free operation is fine)", None
+    token = version_token(result.stdout) or version_token(result.stderr)
+    if not token:
+        if required:
+            message = f"{name} --version did not report a recognizable version; repair the installation"
+            return f"blocker {message}", message
+        return "optional unavailable (gh version unrecognized; forge-free operation is fine)", None
+    return (f"ok {token}" if required else f"optional ok {token}"), None
+
+
+def git_run(git_executable, directory, *args):
+    env = dict(os.environ)
+    env["GIT_OPTIONAL_LOCKS"] = "0"
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    return subprocess.run([git_executable, "-C", str(directory), *args],
+                          stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace",
+                          timeout=PROBE_TIMEOUT, env=env)
+
+
+def check_extensions(git_executable):
+    extension = ROOT / "extensions/guard-rails.ts"
+    directory = extension.parent
+    if not extension.is_file():
+        message = ("trusted guard-rails extension is missing from this checkout; "
+                   "run doctor from a known controller checkout")
+        return f"blocker {message}", message
+    if not git_executable:
+        return "skipped (git unavailable)", None
+    try:
+        tracked = git_run(git_executable, directory, "ls-files", "--error-unmatch", extension.name)
+        if tracked.returncode != 0:
+            message = "trusted guard-rails extension is not tracked by git; track it in the checkout"
+            return f"blocker {message}", message
+        changed = git_run(git_executable, directory, "diff", "--quiet", "HEAD", "--", ".")
+        if changed.returncode == 1:
+            message = "extension directory has uncommitted changes; use a clean trusted checkout"
+            return f"blocker {message}", message
+        if changed.returncode != 0:
+            message = "could not verify extension cleanliness with read-only git; repair the checkout"
+            return f"blocker {message}", message
+        others = git_run(git_executable, directory, "ls-files", "--others", "--", ".")
+        if others.returncode != 0:
+            message = "could not check for untracked extension files with git; repair the checkout"
+            return f"blocker {message}", message
+        if others.stdout.strip():
+            message = "untracked or ignored files in extension directory; use a clean trusted checkout"
+            return f"blocker {message}", message
+    except (OSError, subprocess.TimeoutExpired):
+        message = "read-only git extension check did not complete; repair the checkout"
+        return f"blocker {message}", message
+    return "ok (guard-rails.ts tracked and clean)", None
+
+
+def lane_record_ok(path):
+    if len(path.stem) > 32 or not LANE_NAME.fullmatch(path.stem):
+        return False
+    if not stat.S_ISREG(path.lstat().st_mode):
+        return False
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, encoding="utf-8") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            return False
+        data = json.load(stream)
+    if not isinstance(data, dict):
+        return False
+    role = path.stem.rsplit("-", 1)[1]
+    status, on, labels = data.get("status"), data.get("on"), data.get("labels")
+    if (status not in LANE_STATUSES or data.get("role") != role
+            or (on is not None and not isinstance(on, str))
+            or not all(isinstance(data.get(k), str) and data[k]
+                       for k in ("worktree", "branch", "base", "model", "session"))
+            or not isinstance(labels, dict) or labels.get("lane.role") != role
+            or not isinstance(labels.get("lane.run"), str) or not labels["lane.run"]):
+        return False
+    terminal, argv = data.get("terminal"), data.get("argv")
+    if status == "preparing":
+        return terminal is None and argv is None
+    if not isinstance(argv, list) or not argv or not all(isinstance(v, str) for v in argv):
+        return False
+    if status == "starting" and terminal is None:
+        return True
+    expected = (re.escape(on) + "/" if on else "") + r"t[0-9a-z]+"
+    return isinstance(terminal, str) and re.fullmatch(expected, terminal) is not None
+
+
+def check_state(state):
+    shown = bounded(state, 160)
+    try:
+        state.lstat()
+    except FileNotFoundError:
+        return f"ok (missing; fresh run allowed; not created at {shown})", None
+    except (OSError, ValueError):
+        message = f"cannot access state path: {shown}; check permissions or choose another --state"
+        return f"blocker {message}", message
+    if not state.is_dir():
+        message = f"state path exists and is not a directory: {shown}; move it aside or choose another --state"
+        return f"blocker {message}", message
+    if not os.access(state, os.R_OK | os.X_OK):
+        message = f"state directory is not readable/searchable: {shown}; fix permissions or choose another --state"
+        return f"blocker {message}", message
+    if not os.access(state, os.W_OK | os.X_OK):
+        message = f"state directory is not writable: {shown}; fix permissions or choose another --state"
+        return f"blocker {message}", message
+    try:
+        entries = sorted(state.iterdir(), key=lambda path: path.name)
+    except OSError:
+        message = f"state directory cannot be listed: {shown}; fix permissions or choose another --state"
+        return f"blocker {message}", message
+    records = 0
+    invalid = []
+    for path in entries:
+        if not path.name.endswith(".json"):
+            continue
+        records += 1
+        try:
+            if not lane_record_ok(path):
+                invalid.append(path.name)
+        except (OSError, ValueError, RecursionError):
+            invalid.append(path.name)
+    if invalid:
+        names = ", ".join(bounded(name, 40) for name in invalid[:5])
+        more = "" if len(invalid) <= 5 else f" (+{len(invalid) - 5} more)"
+        message = (f"invalid lane state in {shown}: {names}{more}; "
+                   "inspect or move the bad records aside manually")
+        return f"blocker {message}", message
+    return f"ok (directory readable/writable; {records} lane record(s))", None
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--state", type=Path, default=Path(".lanes"))
+    args = parser.parse_args(argv)
+
+    system = bounded(platform.system(), 40)
+    release = bounded(platform.release(), 60)
+    shell = bounded(Path(os.environ.get("SHELL", "")).name if os.environ.get("SHELL") else "", 40)
+    print(f"os: {system} {release}")
+    print(f"shell: {shell}")
+
+    blockers = []
+    tools = {}
+    for name, required in (("hc", True), ("pi", True), ("git", True), ("gh", False)):
+        executable = shutil.which(name)
+        tools[name] = executable
+        status, blocker = probe(name, required, executable)
+        print(f"{name}: {status}")
+        if blocker:
+            blockers.append(blocker)
+
+    extension_line, extension_blocker = check_extensions(tools["git"])
+    print(f"extensions: {extension_line}")
+    if extension_blocker:
+        blockers.append(extension_blocker)
+
+    state_line, state_blocker = check_state(args.state)
+    print(f"state: {state_line}")
+    if state_blocker:
+        blockers.append(state_blocker)
+
+    if blockers:
+        print(f"first blocker: {blockers[0]}")
+        print(f"status: blocked ({len(blockers)} blocker(s); no changes made)")
+        return 1
+    print("status: ready (no changes made)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
