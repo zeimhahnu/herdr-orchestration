@@ -200,16 +200,6 @@ def send(args):
     submit(args, load(args), text)
 
 
-def wait(args):
-    data = load(args)
-    identity(args, data)
-    result = wait_terminal(data["terminal"], getattr(args, "timeout", 3600))
-    if result.get("reason") != "status" or result.get("status") not in ("idle", "done"):
-        raise RuntimeError(f"lane not settled: {result}")
-    settled(identity(args, data), data)
-    print(json.dumps(result))
-
-
 def wait_locked(args, lock):
     snapshot = load(args)
     identity(args, snapshot)
